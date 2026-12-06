@@ -1,19 +1,64 @@
 name: telecom-hackathon # idk
-x-airflow: &airflow
-  image: apache/airflow:2.11.0-python3.11 # not using AF 3.0 cause we were learning AF 2 at uni
+x-airflow: &airflow # airflow-шаблон, на который будут ссылаться сервисы
+  image: apache/airflow:2.11.0-python3.11
   environment:
-    AIRFLOW__CORE__EXECUTOR: LocalExecutor
-    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow_local@postgres:5432/airflow_meta #found on stack overflow
-    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
-    AIRFLOW__CORE__PARALLELISM: "4" # default parallelism for common hardware
-    AIRFLOW__WEBSERVER__SECRET_KEY: local-only-same-key-for-web-and-scheduler # cause running local
-    AIRFLOW_CONN_TELECOM_DWH: postgresql://telecom:telecom_local@postgres:5432/telecom # local pg port
-  volumes:
-    - ./dags:/opt/airflow/dags:ro 
-    - ./sql:/opt/airflow/sql:ro
-    - ./data/incoming:/opt/airflow/data/incoming:ro
-    - airflow_logs:/opt/airflow/logs # might add smth later
-services:
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor # без celery/redis
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow_local@postgres:5432/airflow_meta # метабаза AF, определяем сервис внутри compose
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false" # чтобы не захломляться
+    AIRFLOW__CORE__PARALLELISM: "4" # стандарт, чтобы убить компуктеры
+    AIRFLOW__WEBSERVER__SECRET_KEY: local-only-same-key-for-web-and-scheduler
+    AIRFLOW_CONN_TELECOM_DWH: postgresql://telecom:telecom_local@postgres:5432/telecom
+  volumes: # ro - только чтение
+    - ./dags:/opt/airflow/dags:ro # даги
+    - ./sql:/opt/airflow/sql:ro # запросы, которые выполняют даги
+    - ./data/incoming:/opt/airflow/data/incoming:ro # входные файлы генератора
+    - airflow_logs:/opt/airflow/logs # общие логи для шедулера и вебсервера
+services: # на одной постгре будет сервиса - мета AF и DWH
+  postgres:
+    image: postgres:16.10
+    environment: # для инициализации пустого тома
+      POSTGRES_USER: bootstrap
+      POSTGRES_PASSWORD: local_bootstrap
+      POSTGRES_DB: postgres
+    ports:
+      - "127.0.0.1:${PG_HOST_PORT:-55432}:5432" # воткнул 55432 чтобы не конфликтовать с локальной постгрей
+    volumes:
+      - pg_data:/var/lib/postgresql/data # данные бд в именованном томе
+      - ./infra/bootstrap.sql:/docker-entrypoint-initdb.d/001-bootstrap.sql:ro # создание роли AF и двух баз
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U bootstrap -d postgres'] # проверка готовности по tcp, unix сокет only
+      interval: 3s # тыкать каждые 3 сек
+      timeout: 3s # ждать ответ не более 3 сек
+      retries: 60 # более 60 фейлов -> unhealthy статус
+  warehouse-migrate: # разовое применение миграций с dwh
+    image: postgres:16.10
+    environment:
+      PGHOST: postgres
+      PGUSER: telecom
+      PGPASSWORD: telecom_local
+      PGDATABASE: telecom
+    volumes:
+      - ./migrations:/migrations:ro # чтение миграций .sql
+      - ./infra/migrate.sh:/migrate.sh:ro # скрипт мигратор
+    entrypoint: [bash, /migrate.sh] # выполняем .sh скрипт вместо дефолтного entrypoint'а
+  airflow-init: # разовая подотовка меты AF
+    <<: *airflow
+    command: [bash, /opt/airflow/bootstrap-airflow.sh] # airflow db migrate + создание админ-юзера, если еще не существует
+    volumes:
+      - ./infra/airflow-init.sh:/opt/airflow/bootstrap-airflow.sh:ro
+  airflow-webserver: # веб-сервер AF
+    <<: *airflow
+    command: webserver
+    ports:
+      - "127.0.0.1:${AIRFLOW_HOST_PORT:-8080}:8080" # локалхост 8080, меняется здесь
+    healthcheck:
+      test: [CMD-SHELL, 'curl -fsS http://localhost:8080/health >/dev/null'] # curl -f: ошибка при HTTP 400/500, без прогресса, только текст
+      interval: 10s
+      timeout: 5s
+      retries: 30
+  airflow-scheduler: # задаем планировщик
+    <<: *airflow
+    command: scheduler
 volumes:
-  pg_data: # ?
-  airflow_logs: # ? need more ?
+  pg_data:
+  airflow_logs:
