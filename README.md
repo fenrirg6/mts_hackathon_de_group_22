@@ -133,7 +133,7 @@ docker compose exec airflow-scheduler airflow dags list-import-errors # ошиб
 docker compose exec postgres psql -U telecom -d telecom # консоль базы
 ```
 
-## 9. Частые проблемы
+## 9. Возможные проблемы
 
 | Сообщение | Что делать |
 |---|---|
