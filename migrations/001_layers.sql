@@ -1,0 +1,4 @@
+CREATE SCHEMA raw;
+CREATE SCHEMA cleaned;
+CREATE SCHEMA marts;
+CREATE SCHEMA quarantine;
