@@ -1,0 +1,6 @@
+CREATE ROLE airflow LOGIN PASSWORD 'airflow_local';
+CREATE ROLE telecom LOGIN PASSWORD 'telecom_local';
+CREATE DATABASE airflow_meta OWNER airflow;
+CREATE DATABASE telecom OWNER telecom;
+REVOKE CONNECT ON DATABASE airflow_meta FROM PUBLIC;
+REVOKE CONNECT ON DATABASE telecom FROM PUBLIC;
