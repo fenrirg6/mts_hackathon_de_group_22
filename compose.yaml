@@ -1,0 +1,19 @@
+name: telecom-hackathon # idk
+x-airflow: &airflow
+  image: apache/airflow:2.11.0-python3.11 # not using AF 3.0 cause we were learning AF 2 at uni
+  environment:
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow_local@postgres:5432/airflow_meta #found on stack overflow
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__PARALLELISM: "4" # default parallelism for common hardware
+    AIRFLOW__WEBSERVER__SECRET_KEY: local-only-same-key-for-web-and-scheduler # cause running local
+    AIRFLOW_CONN_TELECOM_DWH: postgresql://telecom:telecom_local@postgres:5432/telecom # local pg port
+  volumes:
+    - ./dags:/opt/airflow/dags:ro 
+    - ./sql:/opt/airflow/sql:ro
+    - ./data/incoming:/opt/airflow/data/incoming:ro
+    - airflow_logs:/opt/airflow/logs # might add smth later
+services:
+volumes:
+  pg_data: # ?
+  airflow_logs: # ? need more ?
