@@ -34,6 +34,8 @@ CREATE TABLE raw.network_events (
 	PRIMARY KEY (load_id, row_num)
 );
 
+DROP TABLE IF EXISTS raw.network_infrastracture;
+
 CREATE TABLE raw.network_infrastructure ( -- ФИКС ПО ПРАВИЛАМ ГРАММАТИКИ ПО СРАВНЕНИЮ с МИГРАЦИЕЙ 002
 	load_id bigint NOT NULL REFERENCES ops.raw_loads (load_id),
 	row_num integer NOT NULL,
