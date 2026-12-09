@@ -154,7 +154,7 @@ def load_records(
             # 2. пишем сами записи пачками по 5000 строк
             # ммя таблицы подставляется через sql.Identifier (безопасно экранирует),
             # значения -- через параметры, Json() превращает dict в jsonb
-            insert = sql.SQL("INSERT INTO raw.{} (load_id, row_num, payload) VALUES %s").format(
+            insert = sql.SQL("INSERT INTO raw.{} (load_id, row_num, raw_data) VALUES %s").format(
                 sql.Identifier(table)
             )
             execute_values(
