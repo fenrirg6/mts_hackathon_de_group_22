@@ -9,7 +9,7 @@
         поступления, а не по времени самого события
 Когда новых записей нет, задача получает статус skipped
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from airflow.decorators import dag, task
 from airflow.models.param import Param
@@ -24,6 +24,8 @@ FILE_NAME = "network_events.json"
     start_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
     catchup=False,
     max_active_runs=1, # батчи загружаются строго по очереди
+    # повтор задачи при временном сбое базы или диска
+    default_args={"retries": 2, "retry_delay": timedelta(minutes=1)},
     params={
         # размер батча можно поменять при запуске (Trigger DAG w/ config).
         "batch_size": Param(

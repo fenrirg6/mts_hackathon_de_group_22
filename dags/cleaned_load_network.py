@@ -1,4 +1,4 @@
-"""Publish the validated raw snapshot into cleaned and quarantine."""
+"""публикация проверенного снимка raw в cleaned и quarantine"""
 
 from datetime import datetime, timedelta, timezone
 

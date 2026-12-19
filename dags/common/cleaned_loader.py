@@ -1,4 +1,4 @@
-"""Rebuild cleaned and quarantine from a consistent, versioned raw snapshot."""
+"""пересборка cleaned и quarantine из согласованного снимка raw"""
 
 import logging
 from dataclasses import dataclass
@@ -18,7 +18,7 @@ SOURCE_NAMES = {
     "Events": "network_events",
 }
 
-# Destination column, validated dataframe column, and PostgreSQL parameter type.
+# колонка назначения затем колонка проверенного датафрейма затем тип параметра postgresql
 CLEANED_COLUMNS = {
     "Infrastructure": (
         ("cell_id", "cell_id", "text"),
@@ -50,8 +50,8 @@ CLEANED_COLUMNS = {
     ),
 }
 
-# A replay of an old event version can add a new batch. Use the first load to
-# determine which file version was introduced last, then read all its batches.
+# повторная загрузка старой версии файла может добавить новый батч
+# поэтому последнюю версию определяем по первой загрузке и читаем все ее батчи
 RAW_SNAPSHOT = """
     WITH versions AS (
         SELECT source_name, file_sha256, min(load_id) AS first_load_id
@@ -103,7 +103,7 @@ def read_raw(cur):
 
     missing = [table for table, rows in by_table.items() if not rows]
     if missing:
-        raise ValueError(f"No raw records for: {', '.join(missing)}. Run the raw DAGs first.")
+        raise ValueError(f"нет записей raw для {', '.join(missing)} сначала запустите даги raw")
 
     return {source: by_table[table] for source, table in SOURCE_NAMES.items()}, versions
 
@@ -154,8 +154,8 @@ def insert_rows(cur, schema, table, columns, rows):
 
 
 def write_snapshot(cur, checked, input_rows, rejects):
-    # DELETE respects foreign keys and keeps the previous committed snapshot
-    # visible to concurrent readers until this transaction commits.
+    # delete учитывает внешние ключи и оставляет прошлый снимок видимым
+    # для параллельных читателей пока транзакция не зафиксирована
     cur.execute("DELETE FROM cleaned.network_events")
     cur.execute("DELETE FROM cleaned.network_kpi")
     cur.execute("DELETE FROM cleaned.network_infrastructure")
@@ -187,7 +187,7 @@ def write_snapshot(cur, checked, input_rows, rejects):
 
 
 def rebuild_cleaned(conn, *, reference_time, max_kpi_age_hours=None, max_event_age_hours=None):
-    """Validate all selected records, then publish both layers atomically."""
+    """проверяет все выбранные записи и публикует оба слоя одной транзакцией"""
     with conn, conn.cursor() as cur:
         cur.execute("SELECT pg_advisory_xact_lock(hashtext('telecom.cleaned_load_network'))")
         raw_rows, versions = read_raw(cur)
@@ -199,7 +199,7 @@ def rebuild_cleaned(conn, *, reference_time, max_kpi_age_hours=None, max_event_a
             total = len(raw_rows[source])
             malformed = total - len(input_rows[source])
             if len(valid) + len(invalid) + malformed != total:
-                raise RuntimeError(f"{source}: cleaned and quarantine counts do not match raw")
+                raise RuntimeError(f"{source} сумма строк cleaned и quarantine не совпадает с raw")
             table = SOURCE_NAMES[source]
             summary[table] = {
                 "file_sha256": versions[table],
@@ -210,5 +210,5 @@ def rebuild_cleaned(conn, *, reference_time, max_kpi_age_hours=None, max_event_a
 
         write_snapshot(cur, checked, input_rows, rejects)
 
-    log.info("Published cleaned snapshot: %s", summary)
+    log.info("опубликован снимок cleaned %s", summary)
     return summary

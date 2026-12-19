@@ -5,7 +5,7 @@
 Режим: полная загрузка файла
 Повторный запуск с тем же файлом ничего не добавляет: задача получает статус skipped
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from airflow.decorators import dag, task
 
@@ -19,6 +19,8 @@ FILE_NAME = "network_kpi.csv"
     start_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
     catchup=False, # не создааем запуски за прошлое
     max_active_runs=1, # не более одного запуска одновременно
+    # повтор задачи при временном сбое базы или диска
+    default_args={"retries": 2, "retry_delay": timedelta(minutes=1)},
     tags=["raw", "batch"],
 )
 def raw_load_network_kpi():

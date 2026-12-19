@@ -1,4 +1,4 @@
-"""Quality checks ported from hacaton.ipynb for the raw-to-cleaned DAG."""
+"""проверки качества данных для дага raw в cleaned"""
 
 import logging
 
@@ -25,6 +25,11 @@ EXPECTED_COLUMNS = {
 
 ALLOWED_TECHNOLOGIES = {"4G", "5G"}
 
+# колонки по которым копии одного ключа сравниваются между собой
+INFRASTRUCTURE_VALUE_COLUMNS = sorted(EXPECTED_COLUMNS["Infrastructure"] - {"cell_id"})
+KPI_VALUE_COLUMNS = sorted(EXPECTED_COLUMNS["KPI"] - {"cell_id", "timestamp"})
+EVENT_VALUE_COLUMNS = sorted(EXPECTED_COLUMNS["Events"] - {"event_id"})
+
 
 def check_schema(df, source_name, expected_columns):
     actual = set(df.columns)
@@ -40,8 +45,8 @@ def check_schema(df, source_name, expected_columns):
 
 
 def add_error(errors, mask, code, reason):
-    # Маска переводится в позиционный массив, чтобы корректно работать
-    # даже если у DataFrame нестандартный индекс.
+    # маска переводится в позиционный массив чтобы корректно работать
+    # даже если у датафрейма нестандартный индекс
     positions = np.flatnonzero(pd.Series(mask).fillna(False).to_numpy())
     for pos in positions:
         errors[pos].append({
@@ -65,8 +70,28 @@ def parse_numeric(df, columns):
     return parsed
 
 
+def split_duplicates(df, key_columns, value_columns):
+    """делит повторы ключа на лишние точные копии и конфликтующие записи"""
+    extra = pd.Series(False, index=df.index)
+    conflicting = pd.Series(False, index=df.index)
+    has_key = df[key_columns].notna().all(axis=1)
+    repeated = df[has_key & df.duplicated(subset=key_columns, keep=False)]
+    if repeated.empty:
+        return extra, conflicting
+
+    # подпись строки это все ее значения кроме ключа
+    signature = repeated[value_columns].astype("string").fillna("").agg("\x1f".join, axis=1)
+    variants = signature.groupby([repeated[column] for column in key_columns]).transform("nunique")
+
+    # разные подписи у одного ключа значит неизвестно какая запись верная
+    conflicting.loc[repeated.index] = variants > 1
+    # одинаковые подписи значит первая копия остается а остальные лишние
+    extra.loc[repeated.index] = (variants == 1) & repeated.duplicated(subset=key_columns, keep="first")
+    return extra, conflicting
+
+
 def validate(frames, reference_time, max_kpi_age_hours=None, max_event_age_hours=None):
-    """Run the notebook rules on the selected raw snapshot."""
+    """применяет правила качества к выбранному снимку raw"""
     reports = [
         check_schema(frames[source], source, expected)
         for source, expected in EXPECTED_COLUMNS.items()
@@ -75,11 +100,11 @@ def validate(frames, reference_time, max_kpi_age_hours=None, max_event_age_hours
     for report in reports:
         source = report["source_table"]
         if report["extra_columns"]:
-            log.warning("%s: extra columns: %s", source, report["extra_columns"])
+            log.warning("%s лишние колонки %s", source, report["extra_columns"])
         if not report["schema_valid"]:
             failures.append(f"{source}: {', '.join(report['missing_columns'])}")
     if failures:
-        raise ValueError("Missing required columns: " + " | ".join(failures))
+        raise ValueError("отсутствуют обязательные колонки " + " | ".join(failures))
 
     normalized = {}
     for source, expected in EXPECTED_COLUMNS.items():
@@ -100,11 +125,13 @@ def validate(frames, reference_time, max_kpi_age_hours=None, max_event_age_hours
 
     add_error(infra_errors, infrastructure_check["cell_id"].isna(), "INF01", "Missing cell_id")
 
-    duplicate_cells = (
-        infrastructure_check["cell_id"].notna()
-        & infrastructure_check.duplicated(subset=["cell_id"], keep=False)
+    # точная копия строки справочника лишняя а первая остается
+    # копии с разными атрибутами конфликтуют и отклоняются все
+    extra_cells, conflicting_cells = split_duplicates(
+        infrastructure_check, ["cell_id"], INFRASTRUCTURE_VALUE_COLUMNS
     )
-    add_error(infra_errors, duplicate_cells, "INF02", "Duplicate cell_id")
+    add_error(infra_errors, extra_cells, "INF02", "Duplicate cell_id")
+    add_error(infra_errors, conflicting_cells, "INF09", "Conflicting duplicate cell_id")
 
     add_error(infra_errors, infrastructure_check["technology"].isna(), "INF03", "Missing technology")
     invalid_technology_infra = (
@@ -131,19 +158,20 @@ def validate(frames, reference_time, max_kpi_age_hours=None, max_event_age_hours
     infrastructure_check["quality_errors"] = infra_errors
     infrastructure_valid, infrastructure_quarantine = split_valid_quarantine(infrastructure_check)
 
-    # Справочники для ссылочной целостности и сверки метаданных
+    # справочники для ссылочной целостности и сверки метаданных
     existing_cells = set(infrastructure_check["cell_id"].dropna())
-    ambiguous_cells = set(infrastructure_check.loc[duplicate_cells, "cell_id"].dropna())
+    ambiguous_cells = set(infrastructure_check.loc[conflicting_cells, "cell_id"].dropna())
 
-    # Уникальные записи Infrastructure (без дубликатов cell_id) для сверки region и technology
+    # по одной записи справочника на cell_id без конфликтующих для сверки region и technology
     infra_unique = (
         infrastructure_check[
             infrastructure_check["cell_id"].notna()
             & ~infrastructure_check["cell_id"].isin(ambiguous_cells)
         ][["cell_id", "region", "technology"]]
+        .drop_duplicates(subset=["cell_id"])
         .rename(columns={"region": "infra_region", "technology": "infra_technology"})
     )
-    # A unique raw cell can still have been rejected by an INF rule.
+    # ячейка без конфликтов все равно могла быть отклонена правилом inf
     invalid_parent_cells = existing_cells - ambiguous_cells - set(infrastructure_valid["cell_id"])
 
     kpi_check = parse_numeric(
@@ -154,12 +182,12 @@ def validate(frames, reference_time, max_kpi_age_hours=None, max_event_age_hours
         kpi_check["timestamp"], format="mixed", utc=True, errors="coerce"
     )
 
-    # Подтягиваем эталонные region и technology по уникальным cell_id
+    # подтягиваем эталонные region и technology по уникальным cell_id
     kpi_check = kpi_check.merge(infra_unique, on="cell_id", how="left")
 
     kpi_errors = [[] for _ in range(len(kpi_check))]
 
-    # 1. Полнота
+    # 1 полнота
     add_error(kpi_errors, kpi_check["cell_id"].isna(), "DQ01", "Missing cell_id")
     add_error(kpi_errors, kpi_check["throughput"].isna(), "DQ02", "Missing throughput")
     add_error(kpi_errors, kpi_check["traffic_volume"].isna(), "DQ12", "Missing traffic_volume")
@@ -180,7 +208,7 @@ def validate(frames, reference_time, max_kpi_age_hours=None, max_event_age_hours
         "Missing packet_loss when traffic_volume > 0"
     )
 
-    # 2. Нечисловые значения
+    # 2 нечисловые значения
     for col, error_code in [
         ("traffic_volume", "DQ13"),
         ("throughput", "DQ11"),
@@ -191,7 +219,7 @@ def validate(frames, reference_time, max_kpi_age_hours=None, max_event_age_hours
         invalid_type = kpi_check[col].notna() & kpi_check[col + "_parsed"].isna()
         add_error(kpi_errors, invalid_type, error_code, f"Non-numeric value in {col}")
 
-    # 3. Допустимые диапазоны и справочники
+    # 3 допустимые диапазоны и справочники
     add_error(kpi_errors, kpi_check["traffic_volume_parsed"] < 0, "DQ05", "Negative traffic_volume")
     add_error(kpi_errors, kpi_check["throughput_parsed"] < 0, "DQ21", "Negative throughput")
     add_error(kpi_errors, kpi_check["latency_parsed"] < 0, "DQ22", "Negative latency")
@@ -214,7 +242,8 @@ def validate(frames, reference_time, max_kpi_age_hours=None, max_event_age_hours
     )
     add_error(kpi_errors, invalid_tech_kpi, "DQ23", "Unknown technology in KPI")
 
-    # 4. Время и свежесть
+    # 4 время и построчный фильтр по возрасту записи
+    # свежесть источника в целом считает представление marts.data_freshness
     add_error(kpi_errors, kpi_check["timestamp_parsed"].isna(), "DQ08", "Missing or invalid timestamp")
 
     if max_kpi_age_hours is not None:
@@ -224,7 +253,7 @@ def validate(frames, reference_time, max_kpi_age_hours=None, max_event_age_hours
         )
         add_error(kpi_errors, stale_kpi, "DQ17", "KPI record is older than configured freshness threshold")
 
-    # 5. Ссылочная целостность и согласованность метаданных
+    # 5 ссылочная целостность и согласованность метаданных
     unknown_kpi_cells = (
         kpi_check["cell_id"].notna()
         & ~kpi_check["cell_id"].isin(existing_cells)
@@ -251,15 +280,16 @@ def validate(frames, reference_time, max_kpi_age_hours=None, max_event_age_hours
     )
     add_error(kpi_errors, tech_mismatch, "DQ26", "technology in KPI does not match Infrastructure")
 
-    # 6. Дубликаты
-    duplicate_kpi = (
-        kpi_check["cell_id"].notna()
-        & kpi_check["timestamp_parsed"].notna()
-        & kpi_check.duplicated(subset=["cell_id", "timestamp_parsed"], keep=False)
+    # 6 дубликаты
+    # точная копия измерения лишняя а первая остается
+    # копии с разными значениями конфликтуют и отклоняются все
+    extra_kpi, conflicting_kpi = split_duplicates(
+        kpi_check, ["cell_id", "timestamp_parsed"], KPI_VALUE_COLUMNS
     )
-    add_error(kpi_errors, duplicate_kpi, "DQ10", "Duplicate KPI record")
+    add_error(kpi_errors, extra_kpi, "DQ10", "Duplicate KPI record")
+    add_error(kpi_errors, conflicting_kpi, "DQ28", "Conflicting duplicate KPI record")
 
-    # Убираем служебные колонки справочника перед сохранением
+    # убираем служебные колонки справочника перед сохранением
     kpi_check = kpi_check.drop(columns=["infra_region", "infra_technology"])
     add_error(
         kpi_errors, kpi_check["cell_id"].isin(invalid_parent_cells), "DQ27",
@@ -280,11 +310,12 @@ def validate(frames, reference_time, max_kpi_age_hours=None, max_event_age_hours
 
     add_error(event_errors, events_check["event_id"].isna(), "EVT01", "Missing event_id")
 
-    duplicate_events = (
-        events_check["event_id"].notna()
-        & events_check.duplicated(subset=["event_id"], keep=False)
+    # точная копия события лишняя а копии с разным содержимым конфликтуют
+    extra_events, conflicting_events = split_duplicates(
+        events_check, ["event_id"], EVENT_VALUE_COLUMNS
     )
-    add_error(event_errors, duplicate_events, "EVT02", "Duplicate event_id")
+    add_error(event_errors, extra_events, "EVT02", "Duplicate event_id")
+    add_error(event_errors, conflicting_events, "EVT16", "Conflicting duplicate event_id")
 
     add_error(event_errors, events_check["cell_id"].isna(), "EVT03", "Missing cell_id")
 
