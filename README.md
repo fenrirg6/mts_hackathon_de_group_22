@@ -1,152 +1,104 @@
-## 1. Что нужно установить
+# Telecom Data Pipeline — группа 22
 
-- Git
-- Docker Engine и плагин Compose v2 (версия 2.20 или новее)
-- Bash. На Винде - только WSL2
-- Минимум 4 гб RAM для Докера
+Воспроизводимый ELT-pipeline для синтетических телеком-данных: загрузка трёх источников разных форматов, автоматические проверки качества с карантином ошибочных записей, очистка и аналитические витрины в PostgreSQL. Оркестрация — Apache Airflow, весь стенд поднимается одной командой в Docker Compose.
 
-Проверка:
+**Команда:** Кирилл (инфраструктура, загрузка в raw), Нарек (данные, слой cleaned), Алина (правила качества данных), Миша (витрины), Рустем (документация).
 
-```bash
-docker compose version # должно показать v2.x
-docker ps # должно показать таблицу без ошибок
+## Задача
+
+Телеком-оператор получает сетевые KPI, события оборудования и справочник базовых станций в разных форматах, с разной периодичностью и качеством. Нужно превратить их в согласованные данные для аналитических и ML-команд: загрузить, проверить, очистить и собрать витрины.
+
+## Результат на наших данных
+
+| Источник | Формат, режим | Пришло (raw) | Прошло (cleaned) | Карантин |
+|---|---|---:|---:|---:|
+| Справочник ячеек | CSV, полный снимок | 600 | 600 | 0 |
+| Сетевые KPI | CSV, полная загрузка | 43 204 | 43 185 | 19 |
+| События сети | JSON, инкрементально батчами | 1 208 | 1 202 | 6 |
+
+Витрины после загрузки: `marts.cell_kpi` — 43 185 строк, `marts.region_kpi` — 865, `marts.region_events` — 1 068.
+
+## Архитектура
+
+```mermaid
+flowchart LR
+    subgraph SRC["data/incoming"]
+        INF["network_infrastructure.csv"]
+        KPI["network_kpi.csv"]
+        EVT["network_events.json"]
+    end
+    subgraph PG["PostgreSQL: база telecom"]
+        RAW[("raw<br/>как пришло, jsonb")]
+        OPS[("ops<br/>журнал загрузок")]
+        Q[("quarantine<br/>отбраковка + причины")]
+        CL[("cleaned<br/>типы, ключи, UTC")]
+        M[("marts<br/>витрины")]
+    end
+    INF -->|raw_load_network_infrastructure| RAW
+    KPI -->|raw_load_network_kpi| RAW
+    EVT -->|"raw_load_network_events<br/>(батчами)"| RAW
+    RAW -.-> OPS
+    RAW -->|"cleaned_load_network<br/>проверки качества"| CL
+    RAW -->|не прошло проверки| Q
+    CL -->|marts_load_network| M
 ```
 
-Установка на UNIX-машину:
+| Слой | Что хранит |
+|---|---|
+| `raw` | Каждая запись источника целиком, без изменений, в колонке `jsonb` |
+| `ops` | Журнал загрузок `ops.raw_loads` и журнал миграций |
+| `quarantine` | Записи, не прошедшие проверки, со списком ошибок |
+| `cleaned` | Типизированные данные с первичными и внешними ключами, время в UTC |
+| `marts` | Агрегированные витрины для аналитики |
+
+## Быстрый старт
+
+Нужны Git, Docker Engine с Compose v2 (≥ 2.20), Bash (на Windows — WSL2) и от 4 ГБ памяти для Docker.
 
 ```bash
-sudo apt update
-sudo apt install docker.io docker-compose-v2
-sudo usermod -aG docker $USER # затем выйти из системы и войти снова, новый терминал не поможет
-```
-
-Нужен именно пакет `docker-compose-v2`. Старый `docker-compose` не подходит (проверено и сжег достаточное количество нервных клеток на этом)
-
-## 2. Первый запуск
-
-```bash
-git clone git@github.com:fenrirg6/mts_hackathon_de_group_22.git
+git clone https://github.com/fenrirg6/mts_hackathon_de_group_22.git
 cd mts_hackathon_de_group_22
 bash up.sh
 ```
 
-Первый запуск занимает несколько минут (или много - лучше использовать трехбуквенный сервис) - скачиваются образы
+Первый запуск занимает несколько минут: скачиваются образы. Входные данные уже лежат в `data/incoming/`.
 
-| Что | Как подключиться |
+| Что | Где |
 |---|---|
 | Airflow UI | http://localhost:8080, логин `admin`, пароль `admin_local` |
-| PostgreSQL из DBeaver | хост `localhost`, порт `55432`, база `telecom`, логин `telecom`, пароль `telecom_local` |
-| PostgreSQL из DAG-а | `postgres_conn_id="telecom_dwh"` (хост `postgres`, порт `5432`) |
+| PostgreSQL | `localhost:55432`, база `telecom`, логин `telecom`, пароль `telecom_local` |
 
-Проверка стенда: в Airflow включите DAG `infra_smoke`, нажмите Trigger DAG и дождитесь зеленого статуса
+Запуск пайплайна и проверка результата: [docs/pipeline.md](docs/pipeline.md#запуск).
 
-## 3. Регулярная работа
+## Документация
 
-Получить изменения коллег:
-
-```bash
-git pull
-bash up.sh
-```
-
-`bash up.sh` можно запускать сколько угодно раз: он применяет только новые миграции и ничего не удаляет. Новые DAG-и Airflow подхватывает сам в течение пары минут
-
-Отправить свои изменения:
-
-```bash
-git switch -c feature/краткое-название
-git add <файлы>
-git commit -m "Что сделано"
-git push -u origin feature/краткое-название
-```
-
-Затем откройте PR в `main` на GitHub
-
-Остановить стенд (данные сохранятся):
-
-```bash
-docker compose down
-```
-
-## 4. Куда что класть
-
-| Папка | Что лежит | Примечание |
-|---|---|---|
-| `dags/` | Python-файлы DAG-ов | Только синтаксис Airflow 2.11, без `airflow.sdk` |
-| `sql/` | SQL-запросы, которые выполняют задачи DAG-ов | В контейнере: `/opt/airflow/sql` |
-| `migrations/` | DDL: создание схем и таблиц | Правила в разделе 5 |
-| `data/` | Входные файлы от генератора (CSV, JSON) | В Git не попадают. В контейнере: `/opt/airflow/data/incoming`, только чтение |
-| `docs/` | Документация и презентация | |
-| `infra/`, `compose.yaml`, `up.sh` | Инфраструктура стенда | Пишите, если нужно что-то прикрутить или исправить |
-
-Схемы в базе `telecom`:
-
-| Схема | Назначение |
+| Документ | Содержание |
 |---|---|
-| `raw` | Данные как пришли из файлов |
-| `cleaned` | Очищенные и типизированные данные |
-| `marts` | Витрины для аналитики |
-| `quarantine` | Отбракованные записи и причины |
-| `ops` | Служебные таблицы (журнал миграций) |
+| [docs/data_sources.md](docs/data_sources.md) | Источники: поля, форматы, режимы поступления |
+| [docs/data_model.md](docs/data_model.md) | Слои и таблицы базы |
+| [docs/pipeline.md](docs/pipeline.md) | DAG-и, порядок запуска, повторный запуск без дублей |
+| [docs/data_quality.md](docs/data_quality.md) | Правила качества, карантин, отчёт о качестве |
+| [docs/marts.md](docs/marts.md) | Витрины и примеры аналитических запросов |
+| [docs/decisions.md](docs/decisions.md) | Решения команды и известные ограничения |
+| [docs/development.md](docs/development.md) | Для разработчиков: стенд, миграции, Git, типовые проблемы |
 
-Главное правило: **структура таблиц создается в `migrations/`, а данные загружаются и преобразуются в `dags/` и `sql/`**. DAG не должен делать `CREATE TABLE`
+## Структура репозитория
 
-## 5. Миграции
-
-Чтобы добавить таблицу, создайте файл `migrations/NNN_название.sql`:
-
-- `NNN` - следующий свободный номер из трех цифр. Напишите номер в чат, чтобы двое не заняли один и тот же (или просто перед созданием ветки проверьте ветки коллег)
-- Название: строчная латиница, цифры и `_`. Пример: `002_raw_network_kpi.sql`
-- Внутри только SQL, без `BEGIN` и `COMMIT`
-- **Уже закоммиченную миграцию не редактировать.** Нужна правка - добавьте новый файл с `ALTER TABLE`. Иначе у коллег `bash up.sh` остановится с ошибкой `Applied migration changed`.
-
-Применить: `bash up.sh`
-
-## 6. Входные данные
-
-Файлы данных в Git не хранятся. Каждый генерирует их у себя с одинаковым seed (?):
-
-```bash
-# команда запуска генератора - заполнит Нарек
+```
+compose.yaml, up.sh   стенд: PostgreSQL 16 + Airflow 2.11
+infra/                инициализация БД и Airflow, мигратор
+migrations/           DDL: схемы и таблицы (NNN_name.sql)
+dags/                 DAG-и Airflow
+dags/common/          общий код: загрузка в raw, проверки качества, сборка cleaned
+sql/marts/            SQL сборки витрин
+data/incoming/        входные файлы
+docs/                 документация и презентация
 ```
 
-Генератор пишет в `data/` локально. Airflow эту папку только читает
+## Материалы для сдачи
 
-## 7. Python-библиотеки
-
-Выполнять питоновский код локально для DAG-ов не нужно: код выполняется внутри контейнера Airflow
-
-Проверить, есть ли библиотека в образе:
-
-```bash
-docker compose exec airflow-scheduler pip show <пакет>
-```
-
-Если ее нет, напишите Кириллу. Не делайте `pip install` внутри контейнера: при пересоздании контейнера пакет пропадет, а у коллег его не будет вовсе
-
-## 8. Полезные команды
-
-```bash
-docker compose ps # состояние сервисов
-docker compose logs --tail=80 airflow-scheduler # логи планировщика
-docker compose exec airflow-scheduler airflow dags list-import-errors # ошибки в DAG-ах
-docker compose exec postgres psql -U telecom -d telecom # консоль базы
-```
-
-## 9. Возможные проблемы
-
-| Сообщение | Что делать |
-|---|---|
-| `unknown shorthand flag: 'd'` или `unknown command: docker compose` | Не установлен Compose v2: `sudo apt install docker-compose-v2` |
-| `permission denied ... docker.sock` | `sudo usermod -aG docker $USER`, затем перелогиниться. Не запускать через `sudo` |
-| `port is already allocated` | Создать файл `.env` со строкой `AIRFLOW_HOST_PORT=8081` или `PG_HOST_PORT=55433` |
-| `Applied migration changed` | Кто-то изменил примененную миграцию. Вернуть файл к прежнему виду |
-| DAG не появился в UI | Подождать 1–2 минуты, затем проверить `list-import-errors` (или посмотреть красную плашку в UI) |
-| DAG запущен, но висит в очереди | Включить его переключателем слева в списке DAG-ов |
-
-Полный сброс стенда. **Удаляет базу и логи**, после него нужно заново загрузить данные:
-
-```bash
-docker compose down -v
-bash up.sh
-```
+- [x] Код решения
+- [x] README с описанием подхода
+- [x] Инструкция по воспроизведению
+- [ ] Презентация: `docs/presentation.pdf`
+- [ ] Видео 5–7 минут: ссылка
